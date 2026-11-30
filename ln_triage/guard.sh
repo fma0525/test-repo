@@ -4,11 +4,11 @@
 # unhealthy it `docker pause`s the training container, and `docker unpause`s it
 # after $OK_STREAK consecutive healthy checks. Never touches the services.
 #
-#   SERVICES="http://127.0.0.1:8000/health http://127.0.0.1:8001/health http://127.0.0.1:8765/" \
+#   SERVICES="http://127.0.0.1:8000/health http://127.0.0.1:8001/health https://127.0.0.1:8765/" \
 #   MIN_FREE_GB=12 bash guard.sh            # started automatically by run_overnight.sh
 set -uo pipefail
 CONTAINER=${CONTAINER:-ln-poc}
-SERVICES=${SERVICES:-"http://127.0.0.1:8000/health http://127.0.0.1:8001/health http://127.0.0.1:8765/"}
+SERVICES=${SERVICES:-"http://127.0.0.1:8000/health http://127.0.0.1:8001/health https://127.0.0.1:8765/"}  # :8765 is HTTPS, self-signed
 MIN_FREE_GB=${MIN_FREE_GB:-12}
 INTERVAL=${INTERVAL:-30}
 OK_STREAK=${OK_STREAK:-3}
@@ -23,7 +23,7 @@ while docker inspect "$CONTAINER" >/dev/null 2>&1; do
   bad=""
   for u in $SERVICES; do
     # any HTTP answer (even 404) = process alive; no answer within 10 s = unhealthy
-    code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$u" || true)
+    code=$(curl -sk -o /dev/null -m 10 -w '%{http_code}' "$u" || true)
     { [ -z "$code" ] || [ "$code" = 000 ] || [ "${code:0:1}" = 5 ]; } && bad="$bad $u($code)"
   done
   free_gb=$(awk '/MemAvailable/ {printf "%d", $2/1048576}' /proc/meminfo)
