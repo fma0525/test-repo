@@ -47,6 +47,18 @@ step() { echo "$(date '+%F %T') $*" | tee "$OUT/STATUS"; }
 
 step "0 env";        python3 check_env.py | tee "$OUT/env.json"
 step "1 manifest";   [ -f data/manifest.csv ] || python3 build_manifest.py --out data/manifest.csv
+# fail fast: 300-slide smoke test (thumbnails are reused by the full run) before committing the night
+if [ ! -f "$OUT/SMOKE_OK" ]; then
+  step "1b smoke test (300 slides)"
+  python3 extract_thumbs.py --workers "$WORKERS" --limit 300
+  if python3 train.py --arch effb0 --epochs 2 --steps-per-epoch 20 --bs "${BS:-16}" --workers "${DL_WORKERS:-6}" \
+       --out "$OUT/smoke" > "$OUT/smoke.log" 2>&1 \
+     && python3 export_infer.py export --run "$OUT/smoke" >> "$OUT/smoke.log" 2>&1; then
+    tail -3 "$OUT/smoke.log"; touch "$OUT/SMOKE_OK"
+  else
+    tail -30 "$OUT/smoke.log"; step "FAILED at smoke test -> see $OUT/smoke.log"; exit 1
+  fi
+fi
 step "2 thumbnails"; for i in 1 2; do python3 extract_thumbs.py --workers "$WORKERS"; done  # 2nd pass retries failures
 step "3 cache";      [ -f data/cache16_meta.jsonl ] && [ "$(wc -l < data/cache16_meta.jsonl)" -ge "$(wc -l < data/thumbs_meta.jsonl)" ] \
                        || python3 prep_cache.py --mpp 16 --workers "${DL_WORKERS:-6}"
