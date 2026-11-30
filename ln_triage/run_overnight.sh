@@ -19,11 +19,19 @@ if [ "${INSIDE:-0}" != 1 ]; then
   IMAGE=${IMAGE:-$(docker images nvcr.io/nvidia/pytorch --format '{{.Repository}}:{{.Tag}}' | sort -V | tail -1)}
   [ -n "$IMAGE" ] || { echo "No NGC PyTorch image found. docker pull nvcr.io/nvidia/pytorch:<tag>-py3 first, or set IMAGE=..."; exit 1; }
   docker rm -f ln-poc >/dev/null 2>&1 || true
+  # shared box: hard memory cap (container incl. dataloader workers) + smaller batch
   docker run -d --name ln-poc --gpus all --ipc=host --ulimit memlock=-1 \
+    --memory="${MEM_LIMIT:-22g}" --memory-swap="${MEM_LIMIT:-22g}" \
+    -e BS="${BS:-16}" -e DL_WORKERS="${DL_WORKERS:-6}" \
     -v "$HERE":/work -w /work -e INSIDE=1 -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e WORKERS="${WORKERS:-24}" -e EPOCHS="${EPOCHS:-40}" -e FOLDS="${FOLDS:-5}" -e TAG="${TAG:-$(date +%Y%m%d)}" \
     "$IMAGE" bash -c "pip install -q -r requirements.txt && bash run_overnight.sh"
-  echo "started container ln-poc from $IMAGE"
+  echo "started container ln-poc from $IMAGE (memory cap ${MEM_LIMIT:-22g})"
+  if [ "${GUARD:-1}" = 1 ]; then
+    mkdir -p runs
+    LOG="$HERE/runs/guard.log" nohup bash "$HERE/guard.sh" >/dev/null 2>&1 &
+    echo "guard watchdog pid $! -> runs/guard.log (pauses training if a service is unhealthy)"
+  fi
   echo "log: docker logs -f ln-poc   |   status: cat $HERE/runs/overnight-${TAG:-$(date +%Y%m%d)}/STATUS"
   exit 0
 fi
@@ -41,10 +49,11 @@ step "0 env";        python3 check_env.py | tee "$OUT/env.json"
 step "1 manifest";   [ -f data/manifest.csv ] || python3 build_manifest.py --out data/manifest.csv
 step "2 thumbnails"; for i in 1 2; do python3 extract_thumbs.py --workers "$WORKERS"; done  # 2nd pass retries failures
 step "3 cache";      [ -f data/cache16_meta.jsonl ] && [ "$(wc -l < data/cache16_meta.jsonl)" -ge "$(wc -l < data/thumbs_meta.jsonl)" ] \
-                       || python3 prep_cache.py --mpp 16
+                       || python3 prep_cache.py --mpp 16 --workers "${DL_WORKERS:-6}"
 step "3b review";    python3 review_sheet.py --tiers pos_review --out "$OUT/review_pos_review.html" || true
 
-COMMON=(--meta data/cache16_meta.jsonl --mpp 16 --canvas 1024 --epochs "$EPOCHS")
+COMMON=(--meta data/cache16_meta.jsonl --mpp 16 --canvas 1024 --epochs "$EPOCHS"
+        --bs "${BS:-16}" --workers "${DL_WORKERS:-6}" --steps-per-epoch "$((6400 / ${BS:-16}))")
 for A in effb0 resnet18 mnv3; do
   R=runs/base-$TAG-$A
   if [ ! -f "$R/metrics.json" ]; then
